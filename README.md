@@ -400,3 +400,7 @@ scripts/                  image build, secrets, smoke test, NetworkPolicy probe,
 kind/cluster.yaml         local cluster definition
 tests/                    unit, repo-level, and rendered-chart tests
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
