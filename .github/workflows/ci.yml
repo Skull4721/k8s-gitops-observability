@@ -1,0 +1,233 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HELM_VERSION: v3.16.3
+  KUBECONFORM_VERSION: v0.6.7
+  PROMETHEUS_VERSION: 2.55.1
+  KUBERNETES_VERSION: 1.30.0
+
+jobs:
+  # ------------------------------------------------------------------ python
+  python:
+    name: Ruff + pytest (policy, gitops, monitoring, rendered chart)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install promtool (Prometheus release, checksum verified)
+        run: |
+          set -euo pipefail
+          name="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          base="https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}"
+          curl -fsSLO "$base/$name.tar.gz"
+          curl -fsSL "$base/sha256sums.txt" | grep " $name.tar.gz\$" | sha256sum -c -
+          tar xzf "$name.tar.gz" "$name/promtool"
+          sudo install "$name/promtool" /usr/local/bin/promtool
+          promtool --version
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Pytest with coverage gate (nothing may be skipped in CI)
+        run: |
+          pytest --cov --cov-report=term-missing --cov-fail-under=85 -rs | tee pytest.log
+          if grep -q "SKIPPED" pytest.log; then echo "::error::tests were skipped in CI"; exit 1; fi
+
+  # ------------------------------------------------------------------ chart
+  chart:
+    name: Helm lint + kubeconform + policy checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install kubeconform (GitHub release, checksum verified)
+        run: |
+          set -euo pipefail
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          curl -fsSLO "$base/kubeconform-linux-amd64.tar.gz"
+          curl -fsSL "$base/CHECKSUMS" | grep " kubeconform-linux-amd64.tar.gz\$" | sha256sum -c -
+          tar xzf kubeconform-linux-amd64.tar.gz kubeconform
+          sudo install kubeconform /usr/local/bin/kubeconform
+      - name: helm lint
+        run: |
+          helm lint charts/fleet-dvir --strict
+          helm lint charts/fleet-dvir --strict -f charts/fleet-dvir/values-dev.yaml
+          helm lint charts/fleet-dvir --strict -f charts/fleet-dvir/values-prod.yaml
+      - name: helm template (default, dev, prod)
+        run: |
+          mkdir -p build
+          helm template fleet-dvir charts/fleet-dvir -n fleet-dvir-dev > build/default.yaml
+          helm template fleet-dvir charts/fleet-dvir -n fleet-dvir-dev -f charts/fleet-dvir/values-dev.yaml > build/dev.yaml
+          helm template fleet-dvir charts/fleet-dvir -n fleet-dvir-prod -f charts/fleet-dvir/values-prod.yaml > build/prod.yaml
+      - name: kubeconform (rendered chart)
+        run: |
+          kubeconform -strict -summary -kubernetes-version "$KUBERNETES_VERSION" \
+            build/default.yaml build/dev.yaml build/prod.yaml
+      - name: kubeconform (Argo CD apps + monitoring CRDs)
+        run: |
+          kubectl kustomize monitoring > build/monitoring.yaml
+          kubeconform -strict -summary -kubernetes-version "$KUBERNETES_VERSION" \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            gitops/ build/monitoring.yaml
+      - name: Policy checks on rendered manifests
+        run: |
+          python -m k8spolicy check build/dev.yaml
+          python -m k8spolicy check build/prod.yaml
+          python -m k8spolicy check build/default.yaml --allow-secret fleet-dvir-secrets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rendered-manifests
+          path: build/
+          retention-days: 7
+
+  # ------------------------------------------------------------------ monitoring
+  monitoring:
+    name: promtool rules + dashboard checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt
+      - name: Install promtool
+        run: |
+          set -euo pipefail
+          name="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          base="https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}"
+          curl -fsSLO "$base/$name.tar.gz"
+          curl -fsSL "$base/sha256sums.txt" | grep " $name.tar.gz\$" | sha256sum -c -
+          tar xzf "$name.tar.gz" "$name/promtool"
+          sudo install "$name/promtool" /usr/local/bin/promtool
+      - name: Dashboard JSON is valid and matches its generator
+        run: |
+          python -m json.tool monitoring/dashboards/fleet-dvir.json > /dev/null
+          cp monitoring/dashboards/fleet-dvir.json /tmp/committed.json
+          python scripts/gen_dashboard.py
+          diff -u /tmp/committed.json monitoring/dashboards/fleet-dvir.json
+      - name: promtool check + unit tests
+        run: |
+          python -m k8spolicy extract-rules monitoring/prometheus-rules.yaml build/prometheus-rules.yaml
+          python -m k8spolicy dashboard-rules monitoring/dashboards/fleet-dvir.json build/dashboard-queries.yaml
+          promtool check rules build/prometheus-rules.yaml build/dashboard-queries.yaml
+          promtool test rules monitoring/tests/alerts_test.yaml
+
+  # ------------------------------------------------------------------ end to end
+  e2e:
+    name: kind e2e (metrics patch ${{ matrix.metrics }})
+    needs: [python, chart]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        metrics: ["0", "1"]
+    env:
+      NS: fleet-dvir-dev
+      RELEASE: fleet-dvir
+      TAG: ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check out the application (Skull4721/fleet-dvir)
+        uses: actions/checkout@v5
+        with:
+          repository: Skull4721/fleet-dvir
+          path: fleet-dvir
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          version: v0.27.0
+          cluster_name: fleet-dvir
+          config: kind/cluster.yaml
+      - name: Build images from fleet-dvir
+        run: scripts/build-images.sh fleet-dvir "$TAG" http://localhost:8080 "${{ matrix.metrics }}"
+      - name: Load images into kind
+        run: kind load docker-image --name fleet-dvir "fleet-dvir-api:$TAG" "fleet-dvir-web:$TAG"
+      - name: Create the app Secret (random values)
+        run: scripts/create-dev-secrets.sh "$NS" fleet-dvir-secrets "$RELEASE"
+      - name: helm install (post-install migration hook)
+        run: |
+          extra=()
+          [[ "${{ matrix.metrics }}" == "1" ]] && extra+=(--set metrics.api.enabled=true)
+          helm upgrade --install "$RELEASE" charts/fleet-dvir -n "$NS" \
+            -f charts/fleet-dvir/values-dev.yaml \
+            --set api.image.tag="$TAG" --set web.image.tag="$TAG" "${extra[@]}" \
+            --wait --timeout 8m
+          kubectl -n "$NS" rollout status deploy/"$RELEASE"-api --timeout=180s
+          kubectl -n "$NS" rollout status deploy/"$RELEASE"-web --timeout=180s
+          kubectl -n "$NS" rollout status statefulset/"$RELEASE"-postgresql --timeout=180s
+      - name: Smoke test through port-forward
+        run: scripts/smoke-test.sh "$NS" "$RELEASE" "${{ matrix.metrics }}"
+      - name: Seed demo data and log in through the web tier (proves migrations ran)
+        run: |
+          kubectl -n "$NS" exec deploy/"$RELEASE"-api -- python -m app.seed
+          kubectl -n "$NS" port-forward svc/"$RELEASE"-web 18080:80 >/dev/null 2>&1 &
+          pf=$!
+          trap 'kill $pf' EXIT
+          for _ in $(seq 1 20); do curl -fsS -o /dev/null http://127.0.0.1:18080/healthz && break; sleep 1; done
+          curl -fsS -X POST http://127.0.0.1:18080/api/auth/login \
+            -H 'Content-Type: application/json' \
+            -d '{"email":"manager@demo.fleet","password":"demo-password-123"}' | grep -q access_token
+          echo "login OK"
+      - name: helm upgrade (pre-upgrade migration hook runs against the live DB)
+        run: |
+          extra=()
+          [[ "${{ matrix.metrics }}" == "1" ]] && extra+=(--set metrics.api.enabled=true)
+          helm upgrade "$RELEASE" charts/fleet-dvir -n "$NS" -f charts/fleet-dvir/values-dev.yaml \
+            --set api.image.tag="$TAG" --set web.image.tag="$TAG" "${extra[@]}" \
+            --set-string api.podAnnotations.ci-upgrade="${{ github.run_attempt }}" \
+            --wait --timeout 6m
+          helm history "$RELEASE" -n "$NS"
+          scripts/smoke-test.sh "$NS" "$RELEASE" "${{ matrix.metrics }}"
+      - name: NetworkPolicy enforcement
+        run: |
+          set +e
+          scripts/check-network-policy.sh "$NS" "$RELEASE"
+          rc=$?
+          if [[ $rc == 2 ]]; then
+            echo "::warning::NetworkPolicies are not enforced by this kind CNI; policy objects were still applied."
+          elif [[ $rc != 0 ]]; then
+            exit $rc
+          fi
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get all,pvc,networkpolicy,jobs -A || true
+          kubectl -n "$NS" describe pods || true
+          kubectl -n "$NS" logs -l app.kubernetes.io/instance="$RELEASE" --all-containers --tail=100 --prefix || true
+          kubectl -n "$NS" get events --sort-by=.lastTimestamp || true

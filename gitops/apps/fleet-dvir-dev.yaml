@@ -1,0 +1,37 @@
+# Dev: every commit to main is deployed automatically, and any manual change
+# in the cluster (kubectl edit, scale, delete) is reverted by self-heal.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: fleet-dvir-dev
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: fleet-dvir
+  source:
+    repoURL: https://github.com/Skull4721/k8s-gitops-observability.git
+    targetRevision: main
+    path: charts/fleet-dvir
+    helm:
+      releaseName: fleet-dvir
+      valueFiles:
+        - values-dev.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: fleet-dvir-dev
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - PruneLast=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 2m

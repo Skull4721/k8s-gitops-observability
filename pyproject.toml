@@ -1,0 +1,31 @@
+[project]
+name = "k8s-gitops-observability"
+version = "0.1.0"
+description = "Policy checks and tests for the fleet-dvir Helm chart, Argo CD apps and monitoring config"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+markers = [
+  "helm: renders the chart with the helm CLI (skipped when helm is not installed)",
+  "promtool: needs the promtool binary (skipped when missing)",
+]
+
+[tool.coverage.run]
+source = ["k8spolicy"]
+omit = ["k8spolicy/__main__.py"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

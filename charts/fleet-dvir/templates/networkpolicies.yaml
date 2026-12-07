@@ -1,0 +1,138 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+# 1. Default deny: every pod of this release starts with no traffic in or out.
+#    The policies below open only web -> api -> database (+ DNS, ingress
+#    controller and Prometheus).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fleet-dvir.fullname" . }}-default-deny
+  labels:
+    {{- include "fleet-dvir.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fleet-dvir.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# 2. web: reachable from the ingress controller; may call the API and DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fleet-dvir.webName" . }}
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "web") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "web") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.ingressControllerNamespace }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.web.port }}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "api") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+    {{- include "fleet-dvir.np.dnsEgress" . | nindent 4 }}
+---
+# 3. api: reachable from web (and Prometheus when metrics are on); may call the database and DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fleet-dvir.apiName" . }}
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "api") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "api") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "web") | nindent 14 }}
+        {{- if .Values.metrics.api.enabled }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.monitoringNamespace }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+  egress:
+    {{- include "fleet-dvir.np.databaseEgress" . | nindent 4 }}
+    {{- include "fleet-dvir.np.dnsEgress" . | nindent 4 }}
+---
+# 4. migrations: the hook Job may only call the database and DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fleet-dvir.fullname" . }}-migrations
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "migrations") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "migrations") | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    {{- include "fleet-dvir.np.databaseEgress" . | nindent 4 }}
+    {{- include "fleet-dvir.np.dnsEgress" . | nindent 4 }}
+{{- if .Values.postgresql.enabled }}
+---
+# 5. database: reachable only from the API and the migration Job
+#    (and Prometheus on the exporter port). No egress at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fleet-dvir.postgresqlName" . }}
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "database") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "database") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "api") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "migrations") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.postgresql.port }}
+    {{- if .Values.metrics.postgresExporter.enabled }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.monitoringNamespace }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.postgresExporter.port }}
+    {{- end }}
+  egress: []
+{{- end }}
+{{- end }}

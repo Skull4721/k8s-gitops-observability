@@ -1,0 +1,39 @@
+{{- if .Values.postgresql.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fleet-dvir.postgresqlName" . }}
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "database") | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "database") | nindent 4 }}
+  ports:
+    - name: postgresql
+      port: {{ .Values.postgresql.port }}
+      targetPort: postgresql
+      protocol: TCP
+---
+# Headless Service that gives the StatefulSet pod a stable DNS name.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fleet-dvir.postgresqlName" . }}-hl
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "database") | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "database") | nindent 4 }}
+  ports:
+    - name: postgresql
+      port: {{ .Values.postgresql.port }}
+      targetPort: postgresql
+      protocol: TCP
+{{- end }}

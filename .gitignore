@@ -1,0 +1,26 @@
+# build output (rendered manifests, extracted rule files)
+build/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# secrets that must never be committed
+.env
+*.env
+*-secret.yaml
+!**/templates/*-secret.yaml
+kubeconfig*
+
+# editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

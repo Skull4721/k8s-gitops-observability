@@ -1,0 +1,32 @@
+# Scrapes /metrics on every fleet-dvir API Service that opted in with the
+# fleet-dvir.io/metrics=enabled label (chart value metrics.api.enabled=true,
+# which needs app-patches/0001-add-prometheus-metrics.patch in the image).
+# Without the patch the label is absent, nothing is scraped, and no
+# "target down" noise is produced.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: fleet-dvir-api
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: fleet-dvir
+spec:
+  namespaceSelector:
+    matchNames:
+      - fleet-dvir-dev
+      - fleet-dvir-prod
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fleet-dvir
+      app.kubernetes.io/component: api
+      fleet-dvir.io/metrics: enabled
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      relabelings:
+        # A stable job name that alerts and dashboards can rely on,
+        # whatever the Helm release is called.
+        - targetLabel: job
+          replacement: fleet-dvir-api

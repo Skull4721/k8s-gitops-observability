@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fleet-dvir.webName" . }}
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "web") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "web") | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

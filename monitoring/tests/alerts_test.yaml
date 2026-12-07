@@ -1,0 +1,231 @@
+# promtool unit tests for monitoring/prometheus-rules.yaml.
+#   make rules-test
+# (extracts the PrometheusRule spec to build/prometheus-rules.yaml first,
+# because promtool reads plain rule files, not the CRD.)
+rule_files:
+  - ../../build/prometheus-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # ---------------------------------------------------------------- API down
+  - name: api down (no available replicas) fires after 2 minutes
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="fleet-dvir-dev", deployment="fleet-dvir-api"}'
+        values: "2 2 0 0 0 0 0 0"
+      - series: 'kube_deployment_status_replicas_available{namespace="fleet-dvir-dev", deployment="fleet-dvir-web"}'
+        values: "0 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FleetDvirApiDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: FleetDvirApiDown
+        exp_alerts:
+          - exp_labels:
+              namespace: fleet-dvir-dev
+              severity: critical
+              team: platform
+            exp_annotations:
+              summary: "Fleet DVIR API has no available pods in fleet-dvir-dev"
+              description: "No API pod has been available (or scrapeable) for 2 minutes. Drivers cannot submit inspections."
+              runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirapidown
+
+  - name: api down (pods exist but /metrics can't be scraped)
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="fleet-dvir-prod", deployment="fleet-dvir-api"}'
+        values: "3x10"
+      - series: 'up{job="fleet-dvir-api", namespace="fleet-dvir-prod", instance="10.0.0.1:8000"}'
+        values: "0x10"
+      - series: 'up{job="fleet-dvir-api", namespace="fleet-dvir-prod", instance="10.0.0.2:8000"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FleetDvirApiDown
+        exp_alerts:
+          - exp_labels:
+              namespace: fleet-dvir-prod
+              severity: critical
+              team: platform
+            exp_annotations:
+              summary: "Fleet DVIR API has no available pods in fleet-dvir-prod"
+              description: "No API pod has been available (or scrapeable) for 2 minutes. Drivers cannot submit inspections."
+              runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirapidown
+
+  - name: one scrape target down out of two is not an outage
+    interval: 1m
+    input_series:
+      - series: 'up{job="fleet-dvir-api", namespace="fleet-dvir-prod", instance="10.0.0.1:8000"}'
+        values: "0x10"
+      - series: 'up{job="fleet-dvir-api", namespace="fleet-dvir-prod", instance="10.0.0.2:8000"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FleetDvirApiDown
+        exp_alerts: []
+
+  # ---------------------------------------------------------------- 5xx
+  - name: 5xx ratio above 5% with real traffic fires; low traffic does not
+    interval: 1m
+    input_series:
+      # dev: 1 req/s OK + 0.2 req/s errors -> 16.67% errors
+      - series: 'http_requests_total{job="fleet-dvir-api", namespace="fleet-dvir-dev", handler="/inspections", method="GET", status="2xx"}'
+        values: "0+60x20"
+      - series: 'http_requests_total{job="fleet-dvir-api", namespace="fleet-dvir-dev", handler="/inspections", method="POST", status="5xx"}'
+        values: "0+12x20"
+      # prod: 50% errors but only 2 requests a minute -> below the traffic guard
+      - series: 'http_requests_total{job="fleet-dvir-api", namespace="fleet-dvir-prod", handler="/auth/login", method="POST", status="2xx"}'
+        values: "0+1x20"
+      - series: 'http_requests_total{job="fleet-dvir-api", namespace="fleet-dvir-prod", handler="/auth/login", method="POST", status="5xx"}'
+        values: "0+1x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FleetDvirApiHigh5xxRate
+        exp_alerts:
+          - exp_labels:
+              namespace: fleet-dvir-dev
+              severity: critical
+              team: platform
+            exp_annotations:
+              summary: "Fleet DVIR API 5xx ratio is 16.67% in fleet-dvir-dev"
+              description: "More than 5% of API requests have failed with a server error for 5 minutes."
+              runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirapihigh5xxrate
+
+  - name: healthy traffic does not fire the 5xx alert
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="fleet-dvir-api", namespace="fleet-dvir-dev", handler="/inspections", method="GET", status="2xx"}'
+        values: "0+600x20"
+      - series: 'http_requests_total{job="fleet-dvir-api", namespace="fleet-dvir-dev", handler="/inspections", method="GET", status="5xx"}'
+        values: "0+6x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: FleetDvirApiHigh5xxRate
+        exp_alerts: []
+
+  # ---------------------------------------------------------------- latency
+  - name: p95 latency above 1s for 10 minutes fires
+    interval: 1m
+    input_series:
+      # 10% of requests under 0.5s, the other 90% between 1s and 2s.
+      - series: 'http_request_duration_highr_seconds_bucket{job="fleet-dvir-api", namespace="fleet-dvir-dev", le="0.5"}'
+        values: "0+10x30"
+      - series: 'http_request_duration_highr_seconds_bucket{job="fleet-dvir-api", namespace="fleet-dvir-dev", le="1.0"}'
+        values: "0+10x30"
+      - series: 'http_request_duration_highr_seconds_bucket{job="fleet-dvir-api", namespace="fleet-dvir-dev", le="2.0"}'
+        values: "0+100x30"
+      - series: 'http_request_duration_highr_seconds_bucket{job="fleet-dvir-api", namespace="fleet-dvir-dev", le="+Inf"}'
+        values: "0+100x30"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: FleetDvirApiHighLatencyP95
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: FleetDvirApiHighLatencyP95
+        exp_alerts:
+          - exp_labels:
+              namespace: fleet-dvir-dev
+              severity: warning
+              team: platform
+            exp_annotations:
+              summary: "Fleet DVIR API p95 latency is 1.944s in fleet-dvir-dev"
+              description: "95th percentile request latency has been above 1 second for 10 minutes."
+              runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirapihighlatencyp95
+
+  # ---------------------------------------------------------------- crash loop
+  - name: crash looping container fires after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_waiting_reason{namespace="fleet-dvir-dev", pod="fleet-dvir-api-7d9f-x2", container="api", reason="CrashLoopBackOff"}'
+        values: "1x15"
+      - series: 'kube_pod_container_status_waiting_reason{namespace="other-team", pod="their-app-1", container="app", reason="CrashLoopBackOff"}'
+        values: "1x15"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FleetDvirPodCrashLooping
+        exp_alerts:
+          - exp_labels:
+              namespace: fleet-dvir-dev
+              pod: fleet-dvir-api-7d9f-x2
+              container: api
+              reason: CrashLoopBackOff
+              severity: warning
+              team: platform
+            exp_annotations:
+              summary: "fleet-dvir-dev/fleet-dvir-api-7d9f-x2 (api) is crash looping"
+              description: "The container keeps exiting and Kubernetes is backing off restarts."
+              runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirpodcrashlooping
+
+  # ---------------------------------------------------------------- database
+  - name: database down via the exporter
+    interval: 1m
+    input_series:
+      - series: 'pg_up{job="fleet-dvir-postgres", namespace="fleet-dvir-dev", instance="10.0.0.9:9187", pod="fleet-dvir-postgresql-0"}'
+        values: "1 1 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FleetDvirDatabaseDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: FleetDvirDatabaseDown
+        exp_alerts:
+          - exp_labels:
+              job: fleet-dvir-postgres
+              namespace: fleet-dvir-dev
+              instance: "10.0.0.9:9187"
+              pod: fleet-dvir-postgresql-0
+              severity: critical
+              team: platform
+            exp_annotations:
+              summary: "Fleet DVIR PostgreSQL is down in fleet-dvir-dev"
+              description: "The exporter can't connect to PostgreSQL, or the database pod isn't ready. The API's readiness probe will fail too."
+              runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirdatabasedown
+
+  - name: database down via the StatefulSet (exporter gone with the pod)
+    interval: 1m
+    input_series:
+      - series: 'kube_statefulset_status_replicas_ready{namespace="fleet-dvir-dev", statefulset="fleet-dvir-postgresql"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FleetDvirDatabaseDown
+        exp_alerts:
+          - exp_labels:
+              namespace: fleet-dvir-dev
+              severity: critical
+              team: platform
+            exp_annotations:
+              summary: "Fleet DVIR PostgreSQL is down in fleet-dvir-dev"
+              description: "The exporter can't connect to PostgreSQL, or the database pod isn't ready. The API's readiness probe will fail too."
+              runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirdatabasedown
+
+  # ---------------------------------------------------------------- PVC
+  - name: PVC with 10% free fires; 40% free does not
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="fleet-dvir-dev", persistentvolumeclaim="data-fleet-dvir-postgresql-0"}'
+        values: "100x20"
+      - series: 'kubelet_volume_stats_capacity_bytes{namespace="fleet-dvir-dev", persistentvolumeclaim="data-fleet-dvir-postgresql-0"}'
+        values: "1000x20"
+      - series: 'kubelet_volume_stats_available_bytes{namespace="fleet-dvir-prod", persistentvolumeclaim="data-other"}'
+        values: "400x20"
+      - series: 'kubelet_volume_stats_capacity_bytes{namespace="fleet-dvir-prod", persistentvolumeclaim="data-other"}'
+        values: "1000x20"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FleetDvirPvcAlmostFull
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: FleetDvirPvcAlmostFull
+        exp_alerts:
+          - exp_labels:
+              namespace: fleet-dvir-dev
+              persistentvolumeclaim: data-fleet-dvir-postgresql-0
+              severity: warning
+              team: platform
+            exp_annotations:
+              summary: "PVC fleet-dvir-dev/data-fleet-dvir-postgresql-0 has 10% space left"
+              description: "Less than 15% free space on the volume. PostgreSQL stops accepting writes when the disk is full."
+              runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirpvcalmostfull

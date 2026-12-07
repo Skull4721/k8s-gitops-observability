@@ -1,0 +1,23 @@
+# Project for cluster-wide platform components (Argo CD apps, monitoring).
+# Applied once with the root app; it has to exist before the root app syncs.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: Platform components managed by the platform team
+  sourceRepos:
+    - https://github.com/Skull4721/k8s-gitops-observability.git
+    - https://prometheus-community.github.io/helm-charts
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+    - server: https://kubernetes.default.svc
+      namespace: monitoring
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+  # kube-prometheus-stack installs CRDs, ClusterRoles and webhooks.
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"

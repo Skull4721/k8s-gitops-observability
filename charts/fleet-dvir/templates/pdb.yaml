@@ -1,0 +1,17 @@
+{{- range $component := list "api" "web" }}
+{{- $cfg := index $.Values $component }}
+{{- if $cfg.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "fleet-dvir.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" $component) | nindent 4 }}
+spec:
+  maxUnavailable: {{ $cfg.pdb.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" $component) | nindent 6 }}
+{{- end }}
+{{- end }}

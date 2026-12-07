@@ -1,0 +1,129 @@
+# Alerts for fleet-dvir. Every alert links to its runbook in the README.
+# Unit tests: monitoring/tests/alerts_test.yaml (run with `make rules-test`).
+#
+# Metric sources:
+#   kube-state-metrics   kube_* (always available with kube-prometheus-stack)
+#   kubelet              kubelet_volume_stats_*
+#   API /metrics         http_* (only after app-patches/0001 is applied)
+#   postgres-exporter    pg_* (sidecar next to the in-cluster PostgreSQL)
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: fleet-dvir-alerts
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: fleet-dvir
+spec:
+  groups:
+    - name: fleet-dvir.api
+      rules:
+        - alert: FleetDvirApiDown
+          # Works with or without the metrics patch: the first half uses
+          # kube-state-metrics, the second half the scrape health of /metrics.
+          expr: |
+            (
+              sum by (namespace) (
+                kube_deployment_status_replicas_available{namespace=~"fleet-dvir-.*", deployment=~".+-api"}
+              ) == 0
+            )
+            or
+            (
+              sum by (namespace) (up{job="fleet-dvir-api"}) == 0
+            )
+          for: 2m
+          labels:
+            severity: critical
+            team: platform
+          annotations:
+            summary: "Fleet DVIR API has no available pods in {{ $labels.namespace }}"
+            description: "No API pod has been available (or scrapeable) for 2 minutes. Drivers cannot submit inspections."
+            runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirapidown
+
+        - alert: FleetDvirApiHigh5xxRate
+          # Needs the metrics patch. The traffic guard (> 0.1 req/s) stops a
+          # single failed request at 3 a.m. from paging anyone.
+          expr: |
+            (
+              sum by (namespace) (rate(http_requests_total{job="fleet-dvir-api", status="5xx"}[5m]))
+              /
+              sum by (namespace) (rate(http_requests_total{job="fleet-dvir-api"}[5m]))
+            ) > 0.05
+            and
+            sum by (namespace) (rate(http_requests_total{job="fleet-dvir-api"}[5m])) > 0.1
+          for: 5m
+          labels:
+            severity: critical
+            team: platform
+          annotations:
+            summary: "Fleet DVIR API 5xx ratio is {{ $value | humanizePercentage }} in {{ $labels.namespace }}"
+            description: "More than 5% of API requests have failed with a server error for 5 minutes."
+            runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirapihigh5xxrate
+
+        - alert: FleetDvirApiHighLatencyP95
+          # Needs the metrics patch. Logins hash passwords on purpose
+          # (PBKDF2), so the threshold leaves room for that.
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum by (namespace, le) (rate(http_request_duration_highr_seconds_bucket{job="fleet-dvir-api"}[5m]))
+            ) > 1
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "Fleet DVIR API p95 latency is {{ $value | humanizeDuration }} in {{ $labels.namespace }}"
+            description: "95th percentile request latency has been above 1 second for 10 minutes."
+            runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirapihighlatencyp95
+
+    - name: fleet-dvir.workloads
+      rules:
+        - alert: FleetDvirPodCrashLooping
+          expr: |
+            max_over_time(
+              kube_pod_container_status_waiting_reason{namespace=~"fleet-dvir-.*", reason="CrashLoopBackOff"}[5m]
+            ) >= 1
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "{{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) is crash looping"
+            description: "The container keeps exiting and Kubernetes is backing off restarts."
+            runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirpodcrashlooping
+
+    - name: fleet-dvir.database
+      rules:
+        - alert: FleetDvirDatabaseDown
+          expr: |
+            (pg_up{job="fleet-dvir-postgres"} == 0)
+            or
+            (
+              sum by (namespace) (
+                kube_statefulset_status_replicas_ready{namespace=~"fleet-dvir-.*", statefulset=~".+-postgresql"}
+              ) == 0
+            )
+          for: 2m
+          labels:
+            severity: critical
+            team: platform
+          annotations:
+            summary: "Fleet DVIR PostgreSQL is down in {{ $labels.namespace }}"
+            description: "The exporter can't connect to PostgreSQL, or the database pod isn't ready. The API's readiness probe will fail too."
+            runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirdatabasedown
+
+        - alert: FleetDvirPvcAlmostFull
+          expr: |
+            (
+              kubelet_volume_stats_available_bytes{namespace=~"fleet-dvir-.*"}
+              /
+              kubelet_volume_stats_capacity_bytes{namespace=~"fleet-dvir-.*"}
+            ) < 0.15
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} has {{ $value | humanizePercentage }} space left"
+            description: "Less than 15% free space on the volume. PostgreSQL stops accepting writes when the disk is full."
+            runbook_url: https://github.com/Skull4721/k8s-gitops-observability/blob/main/README.md#fleetdvirpvcalmostfull

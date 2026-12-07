@@ -1,0 +1,30 @@
+# Prod: Argo CD shows the diff but never syncs on its own. A person with the
+# prod-deployer role reviews it and clicks Sync (or runs
+# `argocd app sync fleet-dvir-prod`). Promotion = a PR that bumps the image
+# tag in charts/fleet-dvir/values-prod.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: fleet-dvir-prod
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  # No resources-finalizer: deleting this Application must never delete production.
+spec:
+  project: fleet-dvir
+  source:
+    repoURL: https://github.com/Skull4721/k8s-gitops-observability.git
+    targetRevision: main
+    path: charts/fleet-dvir
+    helm:
+      releaseName: fleet-dvir
+      valueFiles:
+        - values-prod.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: fleet-dvir-prod
+  syncPolicy:
+    # No "automated" block: manual sync only.
+    syncOptions:
+      - CreateNamespace=true
+      - PruneLast=true

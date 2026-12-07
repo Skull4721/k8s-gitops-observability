@@ -1,0 +1,21 @@
+# Everything Prometheus and Grafana need to watch fleet-dvir.
+# Applied by `make monitoring` (kubectl apply -k monitoring/) or by the
+# Argo CD "monitoring-config" app. Needs the kube-prometheus-stack CRDs.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+resources:
+  - servicemonitor-api.yaml
+  - podmonitor-postgres.yaml
+  - prometheus-rules.yaml
+configMapGenerator:
+  # The Grafana sidecar loads every ConfigMap labelled grafana_dashboard=1.
+  - name: fleet-dvir-dashboard
+    files:
+      - dashboards/fleet-dvir.json
+    options:
+      labels:
+        grafana_dashboard: "1"
+        app.kubernetes.io/part-of: fleet-dvir
+generatorOptions:
+  disableNameSuffixHash: true

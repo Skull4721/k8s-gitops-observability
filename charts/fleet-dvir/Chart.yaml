@@ -1,0 +1,23 @@
+apiVersion: v2
+name: fleet-dvir
+description: >-
+  Fleet DVIR & Maintenance (FastAPI + React + PostgreSQL) packaged for Kubernetes:
+  hardened Deployments, a migration hook Job, optional in-cluster PostgreSQL,
+  NetworkPolicies, autoscaling and Prometheus metrics.
+type: application
+# Chart version: bump on every chart change (SemVer).
+version: 0.1.0
+# Default image tag for the api and web images when values don't set one.
+appVersion: "1.0.0"
+kubeVersion: ">=1.27.0-0"
+home: https://github.com/Skull4721/k8s-gitops-observability
+sources:
+  - https://github.com/Skull4721/fleet-dvir
+keywords:
+  - fastapi
+  - react
+  - postgresql
+  - dvir
+maintainers:
+  - name: Skull4721
+    url: https://github.com/Skull4721

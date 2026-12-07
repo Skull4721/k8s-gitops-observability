@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fleet-dvir.apiName" . }}
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "api") | nindent 4 }}
+    {{- if .Values.metrics.api.enabled }}
+    # Selected by monitoring/servicemonitor-api.yaml.
+    fleet-dvir.io/metrics: "enabled"
+    {{- end }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "api") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.port }}
+      targetPort: http
+      protocol: TCP

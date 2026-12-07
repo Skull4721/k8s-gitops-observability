@@ -1,0 +1,16 @@
+Fleet DVIR is deployed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+Database: {{ if .Values.postgresql.enabled }}in-cluster PostgreSQL ({{ include "fleet-dvir.postgresqlName" . }}){{ else }}external (DATABASE_URL from secret {{ include "fleet-dvir.secretName" . }}){{ end }}
+Migrations: Job {{ include "fleet-dvir.fullname" . }}-migrate runs as a "{{ include "fleet-dvir.migrationHookEvents" . }}" hook.
+API metrics: {{ if .Values.metrics.api.enabled }}on (/metrics scraped by monitoring/servicemonitor-api.yaml){{ else }}off (apply app-patches/0001-add-prometheus-metrics.patch, then set metrics.api.enabled=true){{ end }}
+
+Open the app:
+{{- if .Values.ingress.enabled }}
+  {{ if .Values.ingress.tls.enabled }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "fleet-dvir.webName" . }} 8080:80
+  then browse to http://localhost:8080 (the web image must be built with VITE_API_URL=http://localhost:8080/api)
+{{- end }}
+
+Create demo users (local clusters only):
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "fleet-dvir.apiName" . }} -- python -m app.seed

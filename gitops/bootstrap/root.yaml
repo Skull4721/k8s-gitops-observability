@@ -1,0 +1,25 @@
+# App of apps: the only object applied by hand (`make argocd-bootstrap`).
+# Argo CD then manages everything in gitops/apps/, including the projects
+# and this repo's other Applications. Change the platform with a pull request.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/Skull4721/k8s-gitops-observability.git
+    targetRevision: main
+    path: gitops/apps
+    directory:
+      recurse: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

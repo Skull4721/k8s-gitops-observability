@@ -1,0 +1,92 @@
+{{- if .Values.migrations.enabled }}
+{{- $hook := include "fleet-dvir.migrationHookEvents" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # Fixed name + before-hook-creation: one migration Job per release at a time.
+  name: {{ include "fleet-dvir.fullname" . }}-migrate
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "migrations") | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hook | quote }}
+    helm.sh/hook-weight: "0"
+    # Successful Jobs are cleaned up; a failed one stays for `kubectl logs`
+    # until the next deploy replaces it.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    {{- if and .Values.postgresql.enabled (not .Values.migrations.hookEvents) }}
+    # Argo CD ignores helm.sh/hook when this is set. Run during Sync, in wave 1:
+    # after the in-cluster database (wave 0) is healthy, before the API (wave 2).
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+    {{- end }}
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "fleet-dvir.componentSelectorLabels" (dict "ctx" $ "component" "migrations") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      # No serviceAccountName on purpose: as a pre-install hook this Job runs
+      # before the chart's ServiceAccount exists. The pod needs no API access.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        # Wait until PostgreSQL accepts connections (it may still be starting on
+        # the first install). Prints only the error type, never the URL.
+        - name: wait-for-db
+          image: {{ include "fleet-dvir.image" (dict "image" .Values.api.image "default" .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          command:
+            - python
+            - -c
+            - |
+              import os, sys, time
+              import sqlalchemy
+              engine = sqlalchemy.create_engine(os.environ["DATABASE_URL"])
+              deadline = time.monotonic() + {{ int .Values.migrations.waitForDatabaseSeconds }}
+              while True:
+                  try:
+                      with engine.connect():
+                          print("database is reachable")
+                          break
+                  except Exception as exc:
+                      if time.monotonic() > deadline:
+                          sys.exit(f"database not reachable: {type(exc).__name__}")
+                      print(f"waiting for database: {type(exc).__name__}", flush=True)
+                      time.sleep(2)
+          env:
+            {{- include "fleet-dvir.databaseEnv" . | nindent 12 }}
+          securityContext:
+            {{- include "fleet-dvir.containerSecurityContext" (dict "ctx" $ "uid" .Values.api.runAsUser "gid" .Values.api.runAsGroup) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+      containers:
+        - name: migrate
+          image: {{ include "fleet-dvir.image" (dict "image" .Values.api.image "default" .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          command: ["alembic", "upgrade", "head"]
+          env:
+            {{- include "fleet-dvir.databaseEnv" . | nindent 12 }}
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          securityContext:
+            {{- include "fleet-dvir.containerSecurityContext" (dict "ctx" $ "uid" .Values.api.runAsUser "gid" .Values.api.runAsGroup) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+{{- end }}

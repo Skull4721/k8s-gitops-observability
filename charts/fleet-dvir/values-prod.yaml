@@ -1,0 +1,69 @@
+# Production example. Images come from a registry, pinned per release by CI
+# (bump the tag or digest in a pull request; Argo CD syncs it manually).
+# The database is managed (RDS / Cloud SQL / Azure Flexible Server), and every
+# secret is delivered by external-secrets or sealed-secrets, never by git.
+
+api:
+  image:
+    repository: ghcr.io/skull4721/fleet-dvir-api
+    tag: "1.0.0"
+    pullPolicy: IfNotPresent
+  config:
+    corsOrigins: "https://dvir.example.com"
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 65
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+web:
+  image:
+    repository: ghcr.io/skull4721/fleet-dvir-web
+    tag: "1.0.0"
+    pullPolicy: IfNotPresent
+  replicaCount: 3
+
+secrets:
+  # Produced by an ExternalSecret (see README "Secrets in production").
+  existingSecret: fleet-dvir-secrets
+
+postgresql:
+  enabled: false
+
+externalDatabase:
+  # Private subnet of the managed PostgreSQL instance.
+  cidr: 10.20.0.0/24
+  port: 5432
+
+migrations:
+  # Explicit for clarity; this is also the automatic choice for an external DB.
+  hookEvents: "pre-install,pre-upgrade"
+
+metrics:
+  api:
+    enabled: true
+  # The managed database is monitored by the cloud provider or a separate
+  # postgres-exporter Deployment, not a sidecar.
+  postgresExporter:
+    enabled: false
+
+ingress:
+  enabled: true
+  className: nginx
+  host: dvir.example.com
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+  tls:
+    enabled: true
+    secretName: fleet-dvir-tls

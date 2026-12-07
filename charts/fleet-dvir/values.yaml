@@ -1,0 +1,267 @@
+# Default values for the fleet-dvir chart.
+# Environment overrides live in values-dev.yaml and values-prod.yaml.
+# Every key is validated by values.schema.json, so a typo fails `helm lint`.
+
+nameOverride: ""
+fullnameOverride: ""
+
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Applied to every pod unless a component overrides it.
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+# Applied to every container. runAsUser/runAsGroup are set per component
+# because each image ships a different unprivileged user.
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop: ["ALL"]
+
+# ---------------------------------------------------------------- API
+api:
+  image:
+    repository: fleet-dvir-api
+    # Empty = Chart.appVersion. Never use "latest": pin a version or a digest.
+    tag: ""
+    # Optional sha256 digest; when set it wins over the tag.
+    digest: ""
+    pullPolicy: IfNotPresent
+  # Ignored when api.autoscaling.enabled is true (the HPA owns the replica count).
+  replicaCount: 2
+  port: 8000
+  # The fleet-dvir Dockerfile creates user "api" with UID 10001. Kubernetes can
+  # only enforce runAsNonRoot for numeric users, so the UID is set explicitly.
+  runAsUser: 10001
+  runAsGroup: 10001
+  # Migrations run in the hook Job, so the API container only starts uvicorn.
+  command:
+    - uvicorn
+    - app.main:app
+    - --host
+    - 0.0.0.0
+    - --port
+    - "8000"
+    - --proxy-headers
+    # Only the web pods can reach the API (see NetworkPolicies), so trusting
+    # X-Forwarded-* from any in-cluster peer is safe here.
+    - --forwarded-allow-ips
+    - "*"
+  config:
+    # Origins allowed by CORS. The web pods proxy /api, so the browser talks to a
+    # single origin; this only matters if you expose the API on its own host.
+    corsOrigins: "http://localhost:8080"
+    tokenMinutes: 480
+    passwordIterations: 600000
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 192Mi
+    limits:
+      cpu: "1"
+      memory: 384Mi
+  # Process is up: TCP connect. Never restart the API just because the DB is down.
+  startupProbe:
+    tcpSocket:
+      port: http
+    periodSeconds: 2
+    failureThreshold: 30
+  livenessProbe:
+    tcpSocket:
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+  # /health runs SELECT 1, so a pod that can't reach PostgreSQL stops getting traffic.
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------- Web
+web:
+  image:
+    repository: fleet-dvir-web
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  # nginx listens on an unprivileged port so it can run as a non-root user.
+  port: 8080
+  # UID/GID of the "nginx" user in the official nginx:alpine image.
+  runAsUser: 101
+  runAsGroup: 101
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 250m
+      memory: 96Mi
+  livenessProbe:
+    httpGet:
+      path: /healthz
+      port: http
+    periodSeconds: 10
+    failureThreshold: 3
+  readinessProbe:
+    httpGet:
+      path: /healthz
+      port: http
+    periodSeconds: 5
+    failureThreshold: 2
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# --------------------------------------------------------- Database migrations
+migrations:
+  enabled: true
+  # Empty = automatic:
+  #   in-cluster PostgreSQL -> "post-install,pre-upgrade" (the DB doesn't exist
+  #                            before the first install) plus an Argo CD Sync
+  #                            hook in wave 1, after the DB and before the API.
+  #   external database     -> "pre-install,pre-upgrade" (Argo CD: PreSync).
+  hookEvents: ""
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  # Seconds the wait-for-db init container keeps retrying.
+  waitForDatabaseSeconds: 120
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+# ---------------------------------------------------------------- Secrets
+# Required keys in the Secret:
+#   DATABASE_URL       SQLAlchemy URL, e.g. postgresql+psycopg://user:pass@host:5432/db
+#   JWT_SECRET         random string, 32+ characters
+#   POSTGRES_PASSWORD  only when postgresql.enabled (must match DATABASE_URL)
+secrets:
+  # Name of a Secret you manage outside the chart (sealed-secrets,
+  # external-secrets, or `make secrets` on a laptop). Recommended everywhere.
+  existingSecret: ""
+  # Only used when existingSecret is empty AND postgresql.enabled. Leave both
+  # empty: the chart generates random values on install and reuses them on
+  # upgrade (helm CLI only; GitOps tools can't look up live objects, so use
+  # existingSecret with Argo CD). Never commit real values here.
+  jwtSecret: ""
+  postgresPassword: ""
+
+# ---------------------------------------------------------- In-cluster PostgreSQL
+postgresql:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "16.6-alpine"
+    digest: ""
+    pullPolicy: IfNotPresent
+  database: dvir
+  username: dvir
+  port: 5432
+  # UID/GID of the "postgres" user in the official postgres:alpine image.
+  runAsUser: 70
+  runAsGroup: 70
+  readOnlyRootFilesystem: true
+  persistence:
+    size: 2Gi
+    # Empty = cluster default StorageClass.
+    storageClass: ""
+    accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Used only when postgresql.enabled is false. The connection string itself
+# comes from secrets.existingSecret (DATABASE_URL); these fields only open
+# the egress NetworkPolicy towards the database.
+externalDatabase:
+  # CIDR of the database endpoint (e.g. the managed DB's private subnet).
+  cidr: ""
+  port: 5432
+
+# ---------------------------------------------------------------- Metrics
+metrics:
+  api:
+    # Turn on only after applying app-patches/0001-add-prometheus-metrics.patch
+    # to fleet-dvir. When true, the API Service gets the label that
+    # monitoring/servicemonitor-api.yaml selects, and Prometheus may reach port 8000.
+    enabled: false
+  postgresExporter:
+    # Sidecar next to the in-cluster PostgreSQL (needs postgresql.enabled).
+    enabled: true
+    image:
+      repository: quay.io/prometheuscommunity/postgres-exporter
+      tag: "v0.15.0"
+      digest: ""
+      pullPolicy: IfNotPresent
+    port: 9187
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 64Mi
+
+# ---------------------------------------------------------------- Ingress
+ingress:
+  enabled: false
+  className: nginx
+  host: fleet-dvir.localtest.me
+  annotations: {}
+  tls:
+    enabled: false
+    # Secret holding the certificate (e.g. created by cert-manager).
+    secretName: ""
+
+# ---------------------------------------------------------------- NetworkPolicy
+networkPolicy:
+  enabled: true
+  # Namespace of the ingress controller allowed to reach the web pods.
+  ingressControllerNamespace: ingress-nginx
+  # Namespace where Prometheus runs (allowed to scrape metrics ports).
+  monitoringNamespace: monitoring
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns

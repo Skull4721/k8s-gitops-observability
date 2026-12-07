@@ -1,0 +1,11 @@
+{{- include "fleet-dvir.validate" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fleet-dvir.configName" . }}
+  labels:
+    {{- include "fleet-dvir.componentLabels" (dict "ctx" $ "component" "api") | nindent 4 }}
+data:
+  CORS_ORIGINS: {{ .Values.api.config.corsOrigins | quote }}
+  TOKEN_MINUTES: {{ .Values.api.config.tokenMinutes | quote }}
+  PASSWORD_ITERATIONS: {{ .Values.api.config.passwordIterations | int | quote }}

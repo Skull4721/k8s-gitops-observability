@@ -1,0 +1,61 @@
+# Local kind cluster (and the Argo CD "fleet-dvir-dev" app).
+# Images are built from a local fleet-dvir clone and loaded with `kind load`,
+# so they are never pulled from a registry.
+
+api:
+  image:
+    repository: fleet-dvir-api
+    tag: dev
+    pullPolicy: Never
+  config:
+    corsOrigins: "http://localhost:8080,http://fleet-dvir.localtest.me"
+    # Faster logins on a laptop. Production keeps the 600k default.
+    passwordIterations: 100000
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 3
+  resources:
+    requests:
+      cpu: 50m
+      memory: 160Mi
+    limits:
+      cpu: "1"
+      memory: 384Mi
+
+web:
+  image:
+    repository: fleet-dvir-web
+    tag: dev
+    pullPolicy: Never
+  replicaCount: 1
+
+secrets:
+  # Created by `make secrets` (scripts/create-dev-secrets.sh) with random values.
+  # Nothing secret is stored in git.
+  existingSecret: fleet-dvir-secrets
+
+postgresql:
+  enabled: true
+  persistence:
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 384Mi
+
+metrics:
+  api:
+    # Flip to true after building the API image with the metrics patch
+    # (make images PATCH_METRICS=1).
+    enabled: false
+  postgresExporter:
+    enabled: true
+
+ingress:
+  enabled: false
+  className: nginx
+  host: fleet-dvir.localtest.me

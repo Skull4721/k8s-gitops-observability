@@ -1,0 +1,2 @@
+# Runtime deps of the k8spolicy checks (used by CI and `make render`).
+PyYAML>=6.0,<7

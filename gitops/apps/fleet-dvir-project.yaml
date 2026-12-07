@@ -1,0 +1,34 @@
+# Project for the application teams: namespaced resources only, in the
+# fleet-dvir namespaces only, from this repo only.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: fleet-dvir
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Fleet DVIR application environments
+  sourceRepos:
+    - https://github.com/Skull4721/k8s-gitops-observability.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: fleet-dvir-dev
+    - server: https://kubernetes.default.svc
+      namespace: fleet-dvir-prod
+  clusterResourceWhitelist:
+    # Needed for syncOptions CreateNamespace=true.
+    - group: ""
+      kind: Namespace
+  namespaceResourceBlacklist:
+    # Quotas and limits are owned by the platform team.
+    - group: ""
+      kind: ResourceQuota
+    - group: ""
+      kind: LimitRange
+  roles:
+    - name: prod-deployer
+      description: May sync production (manual sync gate)
+      policies:
+        - p, proj:fleet-dvir:prod-deployer, applications, sync, fleet-dvir/fleet-dvir-prod, allow
+        - p, proj:fleet-dvir:prod-deployer, applications, get, fleet-dvir/*, allow

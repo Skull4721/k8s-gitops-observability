@@ -1,0 +1,26 @@
+# Scrapes the postgres-exporter sidecar that the chart runs next to the
+# in-cluster PostgreSQL (metrics.postgresExporter.enabled=true).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: fleet-dvir-postgres
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: fleet-dvir
+spec:
+  namespaceSelector:
+    matchNames:
+      - fleet-dvir-dev
+      - fleet-dvir-prod
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fleet-dvir
+      app.kubernetes.io/component: database
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      relabelings:
+        - targetLabel: job
+          replacement: fleet-dvir-postgres
