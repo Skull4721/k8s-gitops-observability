@@ -2,19 +2,11 @@
 
 [![CI](https://github.com/Skull4721/k8s-gitops-observability/actions/workflows/ci.yml/badge.svg)](https://github.com/Skull4721/k8s-gitops-observability/actions/workflows/ci.yml)
 
-Runs my [Fleet DVIR](https://github.com/Skull4721/fleet-dvir) app (FastAPI + React + PostgreSQL) on Kubernetes the way a platform team would: a hardened Helm chart, GitOps with Argo CD, and Prometheus/Grafana monitoring with alerts that each link to a runbook. Everything can be run on a laptop with kind and Docker Desktop, and CI proves it on every push by deploying the real app into a throwaway cluster.
+Kubernetes deployment configuration for [Fleet DVIR](https://github.com/Skull4721/fleet-dvir) (FastAPI, React and PostgreSQL), using Helm, Argo CD, Prometheus and Grafana. Includes a local kind workflow and CI configuration for chart and deployment checks.
 
-## The problem
+## Deployment scope
 
-Fleet DVIR works well with `docker compose up`, but that isn't how a company runs software. In production you need answers to questions compose doesn't ask:
-
-- Who runs the database migration when three API pods start at the same time?
-- What happens to traffic during a rollout, or when a node is drained for maintenance?
-- If the API container is compromised, what else on the network can it reach?
-- How does a change get from a pull request into the cluster, and who approves production?
-- How do you know the app is broken before a driver calls to say so, and what do you do then?
-
-This repo answers each of those with working configuration, tests, and documentation.
+The configuration covers database migrations, rolling updates, pod disruption, network isolation, GitOps promotion and monitoring. Alerts link to troubleshooting runbooks.
 
 ## What's in it
 
@@ -160,7 +152,7 @@ Without the metrics patch you'll see pod restarts, replica counts, CPU, the data
 
 The FastAPI app doesn't expose `/metrics` yet. [`app-patches/0001-add-prometheus-metrics.patch`](app-patches/0001-add-prometheus-metrics.patch) adds it (12 added lines in two files):
 
-- `backend/requirements.txt`: `prometheus-fastapi-instrumentator>=8.1,<9`. Version 7.x crashes on current FastAPI releases (it doesn't understand FastAPI's newer included-router objects); I hit this while testing the patch, so the pin starts at 8.1.
+- `backend/requirements.txt`: `prometheus-fastapi-instrumentator>=8.1,<9`. Version 7.x crashes on current FastAPI releases (it doesn't understand FastAPI's newer included-router objects); The dependency is pinned to 8.1 or newer within the 8.x series.
 - `backend/app/main.py`: instrument the app and expose `GET /metrics`, leaving `/health` and `/metrics` out of the numbers so probes and scrapes don't skew them.
 
 It produces `http_requests_total{handler,method,status}` (status grouped as `2xx`/`4xx`/`5xx`), `http_request_duration_seconds` per route, and `http_request_duration_highr_seconds` (fine-grained buckets used for p95). You can apply it to your fleet-dvir clone permanently:
@@ -371,7 +363,7 @@ CI fails if any test is skipped, so the helm and promtool tests always run there
 
 ## Limitations
 
-- **Not run end to end on my build machine.** Docker Hub and the Helm download site are blocked in the environment where this repo was written, so real `helm`, kind, and the image builds were not run there. The CI workflow runs all of them (`helm lint`, kubeconform, the rendered-chart tests, and the kind e2e job); check the Actions tab for the current result. What did run locally: ruff, the full pytest suite, promtool `check rules` and `test rules`, kubeconform on the Argo CD and monitoring manifests, and the metrics patch applied to fleet-dvir and exercised against a local PostgreSQL (`/metrics` returned the expected series). The chart templates were rendered with a throwaway approximation of Helm's template engine (Go's `text/template` plus the handful of Helm functions the chart uses); those renders passed the rendered-chart tests, the policy checks, and kubeconform, but that is not a substitute for real Helm.
+- **End-to-end validation status.** Docker Hub and the Helm download site are blocked in the environment where this repo was written, so real `helm`, kind, and the image builds were not run there. The CI workflow runs all of them (`helm lint`, kubeconform, the rendered-chart tests, and the kind e2e job); check the Actions tab for the current result. What did run locally: ruff, the full pytest suite, promtool `check rules` and `test rules`, kubeconform on the Argo CD and monitoring manifests, and the metrics patch applied to fleet-dvir and exercised against a local PostgreSQL (`/metrics` returned the expected series). The chart templates were rendered with a throwaway approximation of Helm's template engine (Go's `text/template` plus the handful of Helm functions the chart uses); those renders passed the rendered-chart tests, the policy checks, and kubeconform, but that is not a substitute for real Helm.
 - The in-cluster PostgreSQL has no backups. For anything beyond a demo, use a managed database or add scheduled `pg_dump` / Velero snapshots.
 - Prod values reference `ghcr.io/skull4721/fleet-dvir-*` images and a managed database that don't exist yet; they show the intended production shape.
 - No alert routing: Alertmanager sends everything to a null receiver locally.
@@ -379,7 +371,7 @@ CI fails if any test is skipped, so the helm and promtool tests always run there
 - Prometheus keeps 3 days of data on an `emptyDir`; a restart loses history.
 - The Ingress is plain HTTP on kind; TLS is configured in prod values via cert-manager, which this repo doesn't install.
 
-## Ideas for later
+## Roadmap
 
 - A release workflow in fleet-dvir that pushes images to GHCR and opens a PR here to bump the dev tag (Argo CD Image Updater or Renovate).
 - SLO-based burn-rate alerts (e.g., with Sloth or Pyrra) instead of fixed thresholds.
