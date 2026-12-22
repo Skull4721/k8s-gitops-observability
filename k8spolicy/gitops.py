@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 ARGO_API = "argoproj.io/v1alpha1"
@@ -18,7 +19,8 @@ def sources(app: dict[str, Any]) -> list[dict[str, Any]]:
 def sync_mode(app: dict[str, Any]) -> str:
     """'automated' when Argo CD syncs on its own, otherwise 'manual'."""
     policy = (app.get("spec") or {}).get("syncPolicy") or {}
-    return "automated" if "automated" in policy else "manual"
+    automated = policy.get("automated")
+    return "automated" if isinstance(automated, dict) and automated.get("enabled") is not False else "manual"
 
 
 def validate_application(app: dict[str, Any]) -> list[str]:
@@ -46,12 +48,12 @@ def validate_application(app: dict[str, Any]) -> list[str]:
         rev = str(src.get("targetRevision", ""))
         if not rev:
             errors.append(f"{name}: source {src.get('repoURL')} needs a targetRevision")
-        if src.get("chart") and not rev[:1].isdigit():
+        if src.get("chart") and not re.fullmatch(r"\d+\.\d+\.\d+", rev):
             errors.append(f"{name}: pin chart {src['chart']} to a version, not {rev!r}")
         if not (src.get("path") or src.get("chart") or src.get("ref")):
             errors.append(f"{name}: source needs path, chart or ref")
     automated = ((spec.get("syncPolicy") or {}).get("automated")) or {}
-    if "automated" in (spec.get("syncPolicy") or {}) and not automated.get("selfHeal"):
+    if sync_mode(app) == "automated" and automated.get("selfHeal") is not True:
         errors.append(f"{name}: automated sync without selfHeal lets manual drift linger")
     return errors
 
@@ -62,10 +64,13 @@ def validate_project(project: dict[str, Any]) -> list[str]:
         return [f"not an {ARGO_API} AppProject"]
     spec = project.get("spec") or {}
     name = (project.get("metadata") or {}).get("name", "?")
-    if "*" in (spec.get("sourceRepos") or []):
+    for rule in spec.get("clusterResourceWhitelist") or []:
+        if "*" in (rule.get("kind"), rule.get("group")):
+            errors.append(f"{name}: specify the allowed cluster resources")
+    if any("*" in src for src in spec.get("sourceRepos") or []):
         errors.append(f"{name}: sourceRepos must not be '*'")
     for dest in spec.get("destinations") or []:
-        if dest.get("namespace") == "*":
+        if "*" in dest.get("namespace", "") or "*" in dest.get("server", ""):
             errors.append(f"{name}: destinations must name namespaces, not '*'")
     if not spec.get("destinations"):
         errors.append(f"{name}: no destinations")

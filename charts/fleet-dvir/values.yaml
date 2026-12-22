@@ -185,8 +185,8 @@ postgresql:
   enabled: true
   image:
     repository: postgres
-    tag: "16.6-alpine"
-    digest: ""
+    tag: "16-alpine"
+    digest: "sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
     pullPolicy: IfNotPresent
   database: dvir
   username: dvir
@@ -231,7 +231,7 @@ metrics:
     enabled: true
     image:
       repository: quay.io/prometheuscommunity/postgres-exporter
-      tag: "v0.15.0"
+      tag: "v0.21.1"
       digest: ""
       pullPolicy: IfNotPresent
     port: 9187
@@ -246,7 +246,7 @@ metrics:
 # ---------------------------------------------------------------- Ingress
 ingress:
   enabled: false
-  className: nginx
+  className: traefik
   host: fleet-dvir.localtest.me
   annotations: {}
   tls:
@@ -258,7 +258,7 @@ ingress:
 networkPolicy:
   enabled: true
   # Namespace of the ingress controller allowed to reach the web pods.
-  ingressControllerNamespace: ingress-nginx
+  ingressControllerNamespace: traefik
   # Namespace where Prometheus runs (allowed to scrape metrics ports).
   monitoringNamespace: monitoring
   dns:

@@ -10,7 +10,7 @@ metadata:
     argocd.argoproj.io/sync-wave: "0"
 spec:
   # Single primary. PostgreSQL replication needs an operator (CloudNativePG)
-  # or a managed service; see README "Trade-offs".
+  # or a managed service.
   replicas: 1
   serviceName: {{ include "fleet-dvir.postgresqlName" . }}-hl
   podManagementPolicy: OrderedReady

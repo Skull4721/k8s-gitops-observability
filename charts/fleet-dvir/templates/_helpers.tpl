@@ -128,6 +128,9 @@ Usage: include "fleet-dvir.image" (dict "image" .Values.api.image "default" .Cha
 {{- if and .Values.secrets.jwtSecret (lt (len .Values.secrets.jwtSecret) 32) }}
 {{- fail "secrets.jwtSecret must be at least 32 characters" }}
 {{- end }}
+{{- if and (not .Values.postgresql.enabled) .Values.networkPolicy.enabled (hasSuffix "/0" (trim .Values.externalDatabase.cidr)) }}
+{{- fail "externalDatabase.cidr must restrict database egress" }}
+{{- end }}
 {{- if and .Values.ingress.tls.enabled (not .Values.ingress.tls.secretName) }}
 {{- fail "ingress.tls.enabled needs ingress.tls.secretName" }}
 {{- end }}

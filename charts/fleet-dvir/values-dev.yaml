@@ -8,9 +8,8 @@ api:
     tag: dev
     pullPolicy: Never
   config:
-    corsOrigins: "http://localhost:8080,http://fleet-dvir.localtest.me"
-    # Faster logins on a laptop. Production keeps the 600k default.
-    passwordIterations: 100000
+    corsOrigins: "http://localhost:8080"
+    passwordIterations: 600000
   autoscaling:
     enabled: true
     minReplicas: 1
@@ -49,13 +48,12 @@ postgresql:
 
 metrics:
   api:
-    # Flip to true after building the API image with the metrics patch
-    # (make images PATCH_METRICS=1).
+    # The instrumented API build provides this endpoint.
     enabled: false
   postgresExporter:
     enabled: true
 
 ingress:
   enabled: false
-  className: nginx
+  className: traefik
   host: fleet-dvir.localtest.me

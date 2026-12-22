@@ -3,15 +3,17 @@
 #   scripts/create-dev-secrets.sh <namespace> <secret name> <release fullname>
 # Idempotent: an existing Secret is left alone, because the database volume
 # was initialised with its password. Production uses external-secrets or
-# sealed-secrets instead (see README).
+# sealed-secrets instead.
 set -euo pipefail
+KUBE_CONTEXT=${KUBE_CONTEXT:-kind-fleet-dvir}
+umask 077
 
 NS=${1:?namespace}
 NAME=${2:?secret name}
 FULLNAME=${3:?release fullname, e.g. fleet-dvir}
 
-kubectl get namespace "$NS" >/dev/null 2>&1 || kubectl create namespace "$NS"
-if kubectl -n "$NS" get secret "$NAME" >/dev/null 2>&1; then
+kubectl --context "$KUBE_CONTEXT" get namespace "$NS" >/dev/null 2>&1 || kubectl --context "$KUBE_CONTEXT" create namespace "$NS"
+if kubectl --context "$KUBE_CONTEXT" -n "$NS" get secret "$NAME" >/dev/null 2>&1; then
   echo "Secret $NS/$NAME already exists; keeping it."
   exit 0
 fi
@@ -29,5 +31,5 @@ POSTGRES_PASSWORD=$pg_password
 JWT_SECRET=$jwt_secret
 DATABASE_URL=postgresql+psycopg://dvir:$pg_password@$FULLNAME-postgresql:5432/dvir
 ENV
-kubectl -n "$NS" create secret generic "$NAME" --from-env-file="$envfile"
+kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$NAME" --from-env-file="$envfile"
 echo "Created Secret $NS/$NAME with random credentials."

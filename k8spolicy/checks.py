@@ -91,6 +91,8 @@ def check_security_context(docs: Iterable[Manifest]) -> list[Violation]:
     out = []
     for doc in workloads(docs):
         spec = pod_spec(doc) or {}
+        if any("hostPath" in v for v in spec.get("volumes") or []):
+            out.append(Violation("security", ref(doc), "hostPath is not allowed"))
         if spec.get("hostNetwork") or spec.get("hostPID") or spec.get("hostIPC"):
             out.append(Violation("security", ref(doc), "host namespaces are not allowed"))
         for field, c in iter_containers(spec):
@@ -142,7 +144,11 @@ def check_image_tags(docs: Iterable[Manifest]) -> list[Violation]:
                 out.append(Violation("image-tag", where, "no image set"))
             elif _DIGEST.search(image):
                 continue
-            elif (tag := image_tag(image)) is None:
+            elif (
+                "@" in image
+                or not (tag := image_tag(image))
+                or not re.fullmatch(r"[\w][\w.-]{0,127}", tag, re.ASCII)
+            ):
                 out.append(Violation("image-tag", where, f"{image!r} has no tag (implies latest)"))
             elif tag == "latest":
                 out.append(Violation("image-tag", where, f"{image!r} uses the latest tag"))
@@ -156,7 +162,12 @@ def _is_default_deny(np: Manifest) -> bool:
     return {"Ingress", "Egress"} <= types and not spec.get("ingress") and not spec.get("egress")
 
 
-def _np_selects(np: Manifest, labels: dict[str, str]) -> bool:
+def _np_selects(np: Manifest, doc: Manifest, labels: dict[str, str]) -> bool:
+    def namespace(resource: Manifest) -> str:
+        return (resource.get("metadata") or {}).get("namespace") or "default"
+
+    if namespace(np) != namespace(doc):
+        return False
     selector = (np.get("spec") or {}).get("podSelector") or {}
     if selector.get("matchExpressions"):
         return False  # not evaluated here; be conservative
@@ -169,15 +180,17 @@ def check_network_policies(docs: Iterable[Manifest]) -> list[Violation]:
     docs = list(docs)
     nps = [d for d in docs if d.get("kind") == "NetworkPolicy"]
     deny = [np for np in nps if _is_default_deny(np)]
-    allow = [np for np in nps if not _is_default_deny(np)]
+    allow = [
+        np for np in nps if any((np.get("spec") or {}).get(direction) for direction in ("ingress", "egress"))
+    ]
     if not deny:
         return [Violation("network-policy", "*", "no default-deny NetworkPolicy found")]
     out = []
     for doc in workloads(docs):
         labels = pod_labels(doc)
-        if not any(_np_selects(np, labels) for np in deny):
+        if not any(_np_selects(np, doc, labels) for np in deny):
             out.append(Violation("network-policy", ref(doc), "not covered by a default-deny policy"))
-        if not any(_np_selects(np, labels) for np in allow):
+        if not any(_np_selects(np, doc, labels) for np in allow):
             out.append(Violation("network-policy", ref(doc), "no allow policy selects this workload"))
     return out
 
@@ -209,7 +222,7 @@ def check_no_hardcoded_secrets(
             for env in c.get("env") or []:
                 if "value" not in env:
                     continue
-                value = str(env.get("value") or "")
+                value = "" if env["value"] is None else str(env["value"])
                 if SENSITIVE_NAME.search(str(env.get("name", ""))) and value:
                     out.append(
                         Violation("secrets", where, f"env {env.get('name')} is a literal; use secretKeyRef")
@@ -245,7 +258,7 @@ def find_secret_values(values: object, path: str = "") -> list[str]:
             key_is_sensitive = bool(re.search(r"(password|secret|token|apikey|api_key)$", str(key), re.I))
             # existingSecret / secretName hold a *name*, not a secret.
             is_reference = bool(re.search(r"(existingsecret|secretname)$", str(key), re.I))
-            if key_is_sensitive and not is_reference and isinstance(val, str) and val:
+            if key_is_sensitive and not is_reference and isinstance(val, (str, int, float)) and val != "":
                 found.append(sub)
             else:
                 found.extend(find_secret_values(val, sub))

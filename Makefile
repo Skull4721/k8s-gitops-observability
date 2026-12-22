@@ -1,15 +1,7 @@
-# Local Kubernetes workflow for fleet-dvir on kind + Docker Desktop.
-# Windows: run from WSL2 (Docker Desktop -> Settings -> Resources -> WSL integration)
-# or Git Bash with `make` installed. See README "Run it locally".
-#
-#   make up                 cluster + images + app (+ smoke test)
-#   make monitoring         kube-prometheus-stack + alerts + dashboard
-#   make grafana            http://localhost:3000
-#   make down               delete the cluster
-
 SHELL := /usr/bin/env bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
+.NOTPARALLEL:
 
 DVIR_SRC      ?= ../fleet-dvir
 CLUSTER       ?= fleet-dvir
@@ -20,10 +12,10 @@ WEB_URL       ?= http://localhost:8080
 PATCH_METRICS ?= 0
 SECRET_NAME   ?= fleet-dvir-secrets
 CHART         := charts/fleet-dvir
-KPS_VERSION   ?= 65.1.1
-ARGOCD_VERSION ?= v2.13.1
-INGRESS_NGINX_VERSION ?= controller-v1.11.3
+KPS_VERSION   ?= 96.9.2
+ARGOCD_VERSION ?= v3.6.7
 PYTHON        ?= python3
+export KUBE_CONTEXT := kind-$(CLUSTER)
 KUBECTL       := kubectl --context kind-$(CLUSTER)
 HELM          := helm --kube-context kind-$(CLUSTER)
 
@@ -57,7 +49,6 @@ load: ## copy the images into the kind node (no registry needed)
 
 .PHONY: secrets
 secrets: ## create the app Secret with random values (idempotent)
-	kubectl config use-context kind-$(CLUSTER) >/dev/null
 	scripts/create-dev-secrets.sh $(NAMESPACE) $(SECRET_NAME) $(RELEASE)
 
 .PHONY: deploy
@@ -68,23 +59,16 @@ deploy: secrets ## helm upgrade --install with values-dev.yaml
 	$(KUBECTL) -n $(NAMESPACE) rollout status deploy/$(RELEASE)-api --timeout=120s
 	$(KUBECTL) -n $(NAMESPACE) rollout status deploy/$(RELEASE)-web --timeout=120s
 
-.PHONY: seed
-seed: ## create demo users and trucks (local only)
-	$(KUBECTL) -n $(NAMESPACE) exec deploy/$(RELEASE)-api -- python -m app.seed
-
 .PHONY: smoke
 smoke: ## /healthz, /api/health end to end through port-forward
-	$(KUBECTL) config use-context kind-$(CLUSTER) >/dev/null
 	scripts/smoke-test.sh $(NAMESPACE) $(RELEASE) $(PATCH_METRICS)
 
 .PHONY: netpol-check
 netpol-check: ## prove web->api is allowed and other pods are blocked
-	$(KUBECTL) config use-context kind-$(CLUSTER) >/dev/null
 	scripts/check-network-policy.sh $(NAMESPACE) $(RELEASE)
 
 .PHONY: up
 up: cluster images load deploy smoke ## everything: cluster, images, deploy, smoke test
-	@echo "Next: make seed && make web   (then open $(WEB_URL))"
 
 .PHONY: web
 web: ## open the app on http://localhost:8080 (Ctrl+C to stop)
@@ -98,14 +82,6 @@ status: ## pods, jobs, hpa, pvc in the app namespace
 down: ## delete the kind cluster
 	kind delete cluster --name $(CLUSTER)
 
-# ---------------------------------------------------------------- ingress (optional)
-.PHONY: ingress-nginx
-ingress-nginx: ## install ingress-nginx for kind, then redeploy with ingress on
-	$(KUBECTL) apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/$(INGRESS_NGINX_VERSION)/deploy/static/provider/kind/deploy.yaml
-	$(KUBECTL) -n ingress-nginx wait --for=condition=Ready pod -l app.kubernetes.io/component=controller --timeout=180s
-	@echo "Rebuild the web image for the ingress host, then deploy with the ingress on:"
-	@echo "  make images load deploy WEB_URL=http://fleet-dvir.localtest.me HELM_EXTRA='--set ingress.enabled=true'"
-
 # ---------------------------------------------------------------- monitoring
 .PHONY: monitoring
 monitoring: ## install kube-prometheus-stack + fleet-dvir alerts/dashboards
@@ -117,12 +93,8 @@ monitoring: ## install kube-prometheus-stack + fleet-dvir alerts/dashboards
 	$(KUBECTL) apply -k monitoring/
 
 .PHONY: grafana
-grafana: ## Grafana on http://localhost:3000 (user admin, see make grafana-password)
+grafana: ## Grafana on http://localhost:3000
 	$(KUBECTL) -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
-
-.PHONY: grafana-password
-grafana-password: ## print the random Grafana admin password
-	@$(KUBECTL) -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
 
 .PHONY: prometheus
 prometheus: ## Prometheus on http://localhost:9090
@@ -132,7 +104,7 @@ prometheus: ## Prometheus on http://localhost:9090
 .PHONY: argocd
 argocd: ## install Argo CD into the cluster
 	$(KUBECTL) create namespace argocd --dry-run=client -o yaml | $(KUBECTL) apply -f -
-	$(KUBECTL) apply -n argocd --server-side --force-conflicts \
+	$(KUBECTL) apply -n argocd --server-side \
 	  -f https://raw.githubusercontent.com/argoproj/argo-cd/$(ARGOCD_VERSION)/manifests/install.yaml
 	$(KUBECTL) -n argocd rollout status deploy/argocd-server --timeout=300s
 
@@ -141,15 +113,10 @@ argocd-bootstrap: argocd secrets ## hand the cluster to Argo CD (app of apps)
 	scripts/create-grafana-secret.sh monitoring
 	$(KUBECTL) apply -f gitops/bootstrap/platform-project.yaml
 	$(KUBECTL) apply -f gitops/bootstrap/root.yaml
-	@echo "Argo CD UI: make argocd-ui  (user admin, password: make argocd-password)"
 
 .PHONY: argocd-ui
 argocd-ui: ## Argo CD UI on https://localhost:8443
 	$(KUBECTL) -n argocd port-forward svc/argocd-server 8443:443
-
-.PHONY: argocd-password
-argocd-password: ## print the initial Argo CD admin password
-	@$(KUBECTL) -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
 
 # ---------------------------------------------------------------- checks (no cluster needed)
 BUILD := build

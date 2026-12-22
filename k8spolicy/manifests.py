@@ -15,15 +15,31 @@ BATCH_KINDS = frozenset({"Job", "CronJob"})
 WORKLOAD_KINDS = LONG_RUNNING_KINDS | BATCH_KINDS | {"Pod"}
 
 
+class _ManifestLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        data = super().construct_mapping(node, deep)
+        if len(data) != len(node.value):
+            raise ValueError("duplicate mapping key")
+        return data
+
+
 def load_all(text: str) -> list[Manifest]:
     """Parse a multi-document YAML string, dropping empty documents."""
     docs = []
-    for doc in yaml.safe_load_all(text):
+    for doc in yaml.load_all(text, Loader=_ManifestLoader):
         if doc is None:
             continue
         if not isinstance(doc, dict):
             raise ValueError(f"expected a mapping per YAML document, got {type(doc).__name__}")
-        docs.append(doc)
+        if doc.get("kind") == "List":
+            items = doc.get("items")
+            if not isinstance(items, list) or any(
+                not isinstance(i, dict) or i.get("kind") == "List" for i in items
+            ):
+                raise ValueError("expected a flat Kubernetes List of resources")
+            docs.extend(items)
+        else:
+            docs.append(doc)
     return docs
 
 

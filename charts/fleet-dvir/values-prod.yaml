@@ -34,7 +34,7 @@ web:
   replicaCount: 3
 
 secrets:
-  # Produced by an ExternalSecret (see README "Secrets in production").
+  # Produced by an ExternalSecret.
   existingSecret: fleet-dvir-secrets
 
 postgresql:
@@ -59,11 +59,10 @@ metrics:
 
 ingress:
   enabled: true
-  className: nginx
+  className: traefik
   host: dvir.example.com
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
-    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
   tls:
     enabled: true
     secretName: fleet-dvir-tls

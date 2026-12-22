@@ -6,7 +6,7 @@ description: >-
   NetworkPolicies, autoscaling and Prometheus metrics.
 type: application
 # Chart version: bump on every chart change (SemVer).
-version: 0.1.0
+version: 0.2.0
 # Default image tag for the api and web images when values don't set one.
 appVersion: "1.0.0"
 kubeVersion: ">=1.27.0-0"

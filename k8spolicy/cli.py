@@ -79,4 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=_dashboard_rules)
 
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (OSError, yaml.YAMLError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
+        # YAML diagnostics can contain a full line of secret material.
+        print(f"Cannot process input ({type(exc).__name__})", file=sys.stderr)
+        return 2
